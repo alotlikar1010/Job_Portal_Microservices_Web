@@ -1,3 +1,4 @@
+import { googleHistory } from "../../../database/user-fields.cjs";
 import { NextFunction, Request, Response } from "express";
 import jwt, { JwtPayload } from "jsonwebtoken";
 import { sql } from "../utils/db.js";
@@ -7,6 +8,8 @@ interface User {
   name: string;
   email: string;
   phone_number: string;
+  googleloginyn: "Y" | "N";
+  has_signed_in_with_google: boolean;
   role: "jobseeker" | "recruiter";
   bio: string | null;
   resume: string | null;
@@ -51,7 +54,7 @@ export const isAuth = async (
     }
 
     const users = await sql`
-    SELECT u.user_id, u.name, u.email, u.phone_number, u.role, u.bio, u.resume, u.resume_public_id, u.profile_pic, u.profile_pic_public_id, u.subscription,
+    SELECT u.user_id, u.name, u.email, u.phone_number, u.role, u.googleloginyn, u.has_signed_in_with_google, u.bio, u.resume, u.resume_public_id, u.profile_pic, u.profile_pic_public_id, u.subscription,
     ARRAY_AGG(s.name) FILTER (WHERE s.name IS NOT NULL) as skills
     FROM users u LEFT JOIN user_skills us ON u.user_id = us.user_id
     LEFT JOIN skills s ON us.skill_id = s.skill_id
@@ -70,7 +73,7 @@ export const isAuth = async (
 
     user.skills = user.skills || [];
 
-    req.user = user;
+    req.user = { ...user, ...googleHistory(user) };
 
     next();
   } catch (error) {

@@ -1,6 +1,6 @@
-import {neon} from '@neondatabase/serverless'
-import dotenv from 'dotenv'
+import dotenv from "dotenv";
+import { connect, envPath } from "../../../database/client.cjs";
 
-dotenv.config()
-
-export const sql = neon(process.env.DATABASE_URL as string);
+dotenv.config({ quiet: true });
+const local = dotenv.config({ path: envPath, quiet: true });
+export const sql = connect(local.parsed?.DATABASE_URL ?? process.env.DATABASE_URL);

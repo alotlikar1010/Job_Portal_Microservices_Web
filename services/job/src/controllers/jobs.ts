@@ -3,9 +3,7 @@ import { AuthenticatedRequest } from "../middlewares/auth.js";
 import getBuffer from "../utils/buffer.js";
 import { sql } from "../utils/db.js";
 import ErrorHandler from "../utils/errorHandler.js";
-import { tryCatch } from "../utils/TryCatch.js"
-// import { applicationStatusUpdateTemplate } from "../tempelete.js";
-// import { publishToTopic } from "../producer.js";
+import { tryCatch } from "../utils/tryCatch.js";
 
 export const createCompany = tryCatch(
   async (req: AuthenticatedRequest, res) => {
@@ -18,7 +16,7 @@ export const createCompany = tryCatch(
     if (user.role !== "recruiter") {
       throw new ErrorHandler(
         403,
-        "Forbidden: Only recruiter can create a company"
+        "Recruiter account required"
       );
     }
 
@@ -51,7 +49,7 @@ export const createCompany = tryCatch(
     }
 
     const { data } = await axios.post(
-      `${process.env.UPLOAD_SERVICE}/api/utils/upload`,
+      `${process.env.UPLOAD_SERVICE ?? process.env.UPLOAD_SERVICES}/api/utils/upload`,
       { buffer: fileBuffer.content }
     );
 
@@ -89,6 +87,24 @@ export const deleteCompany = tryCatch(
   }
 );
 
+function validateJob(body: Record<string, unknown> | undefined) {
+  const text = ["title", "description", "location", "role"];
+  if (!body || text.some(key => {
+    const value = body[key];
+    return typeof value !== "string" || !value.trim() || (key !== "description" && value.length > 255);
+  })) throw new ErrorHandler(400, "Invalid job details");
+
+  if (!["string", "number"].includes(typeof body.openings) ||
+      !["string", "number"].includes(typeof body.salary) ||
+      typeof body.job_type !== "string" || typeof body.work_location !== "string" ||
+      !/^[1-9]\d?$/.test(String(body.openings)) ||
+      !/^\d{1,8}(\.\d{1,2})?$/.test(String(body.salary)) ||
+      !["Full-time", "Part-time", "Contract", "Internship"].includes(String(body.job_type)) ||
+      !["On-site", "Remote", "Hybrid"].includes(String(body.work_location))) {
+    throw new ErrorHandler(400, "Invalid openings, salary, job type or work location");
+  }
+}
+
 export const createJob = tryCatch(async (req: AuthenticatedRequest, res) => {
   const user = req.user;
 
@@ -99,10 +115,11 @@ export const createJob = tryCatch(async (req: AuthenticatedRequest, res) => {
   if (user.role !== "recruiter") {
     throw new ErrorHandler(
       403,
-      "Forbidden: Only recruiter can create a company"
+      "Recruiter account required"
     );
   }
 
+  validateJob(req.body);
   const {
     title,
     description,
@@ -114,9 +131,9 @@ export const createJob = tryCatch(async (req: AuthenticatedRequest, res) => {
     company_id,
     openings,
   } = req.body;
-
-  if (!title || !description || !salary || !location || !role || !openings) {
-    throw new ErrorHandler(400, "All the fields required");
+  if (!["string", "number"].includes(typeof company_id) ||
+      !/^[1-9]\d*$/.test(String(company_id)) || Number(company_id) > 2147483647) {
+    throw new ErrorHandler(400, "Invalid company id");
   }
 
   const [company] =
@@ -145,21 +162,14 @@ export const updateJob = tryCatch(async (req: AuthenticatedRequest, res) => {
   if (user.role !== "recruiter") {
     throw new ErrorHandler(
       403,
-      "Forbidden: Only recruiter can create a company"
+      "Recruiter account required"
     );
   }
 
+  validateJob(req.body);
+  if (typeof req.body.is_active !== "boolean") throw new ErrorHandler(400, "Invalid job status");
   const {
-    title,
-    description,
-    salary,
-    location,
-    role,
-    job_type,
-    work_location,
-    company_id,
-    openings,
-    is_active,
+    title, description, salary, location, role, job_type, work_location, openings, is_active,
   } = req.body;
 
   const [existingJob] =
@@ -230,27 +240,27 @@ export const getAllActiveJobs = tryCatch(async (req, res) => {
     location?: string;
   };
 
-  let querySting = `SELECT j.job_id, j.title, j.description, j.salary, j.location, j.job_type, j.role, j.work_location, j.created_at, c.name AS company_name, c.logo AS company_logo, c.company_id AS company_id FROM jobs j JOIN companies c ON j.company_id = c.company_id WHERE j.is_active = true`;
+  let queryString = `SELECT j.job_id, j.title, j.description, j.salary, j.location, j.job_type, j.role, j.work_location, j.created_at, c.name AS company_name, c.logo AS company_logo, c.company_id AS company_id FROM jobs j JOIN companies c ON j.company_id = c.company_id WHERE j.is_active = true`;
 
   const values = [];
 
   let paramIndex = 1;
 
   if (title) {
-    querySting += ` AND j.title ILIKE $${paramIndex}`;
+    queryString += ` AND j.title ILIKE $${paramIndex}`;
     values.push(`%${title}%`);
     paramIndex++;
   }
 
   if (location) {
-    querySting += ` AND j.location ILIKE $${paramIndex}`;
+    queryString += ` AND j.location ILIKE $${paramIndex}`;
     values.push(`%${location}%`);
     paramIndex++;
   }
 
-  querySting += " ORDER BY j.created_at DESC";
+  queryString += " ORDER BY j.created_at DESC";
 
-  const jobs = (await sql.query(querySting, values)) as any[];
+  const jobs = (await sql.query(queryString, values)) as any[];
 
   res.json(jobs);
 });
@@ -259,6 +269,7 @@ export const getSingleJob = tryCatch(async (req, res) => {
   const [job] =
     await sql`SELECT * FROM jobs WHERE job_id = ${req.params.jobId}`;
 
+  if (!job) throw new ErrorHandler(404, "Job not found");
   res.json(job);
 });
 
@@ -295,55 +306,18 @@ export const getAllApplicationForJob = tryCatch(
   }
 );
 
-// export const updateApplication = tryCatch(
-//   async (req: AuthenticatedRequest, res) => {
-//     const user = req.user;
-
-//     if (!user) {
-//       throw new ErrorHandler(401, "Authentication required");
-//     }
-
-//     if (user.role !== "recruiter") {
-//       throw new ErrorHandler(403, "Forbidden: Only recruiter can access this");
-//     }
-
-//     const { id } = req.params;
-
-//     const [application] =
-//       await sql`SELECT * FROM applications WHERE application_id = ${id}`;
-
-//     if (!application) {
-//       throw new ErrorHandler(404, "Application not found");
-//     }
-
-//     const [job] =
-//       await sql`SELECT posted_by_recuriter_id, title FROM jobs WHERE job_id = ${application.job_id}`;
-
-//     if (!job) {
-//       throw new ErrorHandler(404, "no job with this id");
-//     }
-
-//     if (job.posted_by_recuriter_id !== user.user_id) {
-//       throw new ErrorHandler(403, "Forbidden you are not allowed");
-//     }
-
-//     const [updatedApplication] =
-//       await sql`UPDATE applications SET status = ${req.body.status} WHERE application_id = ${id} RETURNING *`;
-
-//     const message = {
-//       to: application.applicant_email,
-//       subject: "Application Update - Job portal",
-//       html: applicationStatusUpdateTemplate(job.title),
-//     };
-
-//     publishToTopic("send-mail", message).catch((error) => {
-//       console.error("Failed to publish message to kafka", error);
-//     });
-
-//     res.json({
-//       message: "Application updated",
-//       job,
-//       updatedApplication,
-//     });
-//   }
-// );
+export const updateApplication = tryCatch(async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== "recruiter") throw new ErrorHandler(403, "Recruiter account required");
+  const status = req.body?.status;
+  if (!["Submitted", "Rejected", "Hired"].includes(status)) {
+    throw new ErrorHandler(400, "Invalid application status");
+  }
+  const [updatedApplication] = await sql`
+    UPDATE applications a SET status = ${status}
+    FROM jobs j WHERE j.job_id = a.job_id AND a.application_id = ${req.params.id}
+      AND j.posted_by_recuriter_id = ${req.user.user_id}
+    RETURNING a.*
+  `;
+  if (!updatedApplication) throw new ErrorHandler(404, "Application not found");
+  res.json({ message: "Application updated", updatedApplication });
+});

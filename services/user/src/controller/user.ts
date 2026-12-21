@@ -1,3 +1,4 @@
+import { normalizeName, normalizePhone } from "../../../database/user-fields.cjs";
 import axios from "axios";
 import {AuthenticatedRequest} from "../middleware/auth.js";
 import getBuffer from "../utils/buffer.js";
@@ -44,11 +45,13 @@ export const updateUserProfile = tryCatch(
       throw new ErrorHandler(401, "Authentication required");
     }
 
-    const { name, phoneNumber, bio } = req.body;
-
-    const newName = name || user.name;
-    const newPhoneNumber = phoneNumber || user.phone_number;
-    const newBio = bio || user.bio;
+    const body = req.body ?? {};
+    const newName = body.name === undefined ? user.name : normalizeName(body.name);
+    if (!newName) throw new ErrorHandler(400, "Enter a name of up to 250 characters");
+    const phone = body.phoneNumber ?? body.tel ?? body.phone_number;
+    const newPhoneNumber = phone === undefined ? user.phone_number : normalizePhone(phone);
+    if (!newPhoneNumber) throw new ErrorHandler(400, "Enter a 10-digit mobile number");
+    const newBio = body.bio ?? user.bio;
 
     const [updatedUser] = await sql`
     UPDATE users SET name = ${newName}, phone_number = ${newPhoneNumber}, bio = ${newBio}
@@ -253,35 +256,21 @@ export const applyForJob = tryCatch(async (req: AuthenticatedRequest, res) => {
     );
   }
 
-  const { job_id } = req.body;
-
-  if (!job_id) {
-    throw new ErrorHandler(400, "job id is required");
+  const job_id = Number(req.body?.job_id);
+  if (!Number.isInteger(job_id) || job_id < 1 || job_id > 2147483647) {
+    throw new ErrorHandler(400, "Invalid job id");
   }
-
-  const [job] = await sql`SELECT is_active FROM jobs WHERE job_id = ${job_id}`;
-
-  if (!job) {
-    throw new ErrorHandler(404, "No jobs with this id");
-  }
-
-  if (!job.is_active) {
-    throw new ErrorHandler(400, "Job is not active");
-  }
-
-  const now = Date.now();
-
-  const subTime = req.user?.subscription
-    ? new Date(req.user.subscription).getTime()
-    : 0;
-
-  const isSubscribed = subTime > now;
 
   let newApplication;
-
   try {
-    [newApplication] =
-      await sql`INSERT INTO applications (job_id, applicant_id, applicant_email, resume, subscribed) VALUES (${job_id}, ${applicant_id}, ${user?.email}, ${resume}, ${isSubscribed})`;
+    [newApplication] = await sql`
+      INSERT INTO applications (job_id, applicant_id, applicant_email, resume, subscribed)
+      SELECT job_id, ${applicant_id}, ${user.email}, ${resume},
+             COALESCE(${user.subscription}::timestamptz > now(), false)
+      FROM jobs WHERE job_id = ${job_id} AND is_active FOR SHARE
+      RETURNING *
+    `;
+    if (!newApplication) throw new ErrorHandler(404, "Job not found or inactive");
   } catch (error: any) {
     if (error.code === "23505") {
       throw new ErrorHandler(409, "you have already applied to this job.");
@@ -298,7 +287,7 @@ export const applyForJob = tryCatch(async (req: AuthenticatedRequest, res) => {
 export const getAllaplications = tryCatch(
   async (req: AuthenticatedRequest, res) => {
     const applications = await sql`
-    SELECT a.*, j.title AS job_title, j.salary AS job_salary, j.location AS job_location FROM applications a JOIN jobs j ON a.job_id = j.job_id WHERE a.applicant_id = ${req.user?.user_id}
+    SELECT a.*, j.title AS job_title, j.salary AS job_salary, j.location AS job_location FROM applications a JOIN jobs j ON a.job_id = j.job_id WHERE a.applicant_id = ${req.user?.user_id} ORDER BY a.applied_at DESC
   `;
 
     res.json(applications);

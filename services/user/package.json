@@ -26,7 +26,6 @@
     "typescript": "^6.0.2"
   },
   "dependencies": {
-    "@neondatabase/serverless": "^1.0.2",
     "axios": "^1.13.6",
     "cors": "^2.8.6",
     "datauri": "^4.1.0",

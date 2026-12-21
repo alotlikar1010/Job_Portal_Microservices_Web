@@ -1,212 +1,118 @@
-import axios from "axios";
-import { tryCatch } from "../utils/TryCatch.js"
+import { normalizeName, normalizePhone, googleHistory } from "../../../database/user-fields.cjs";
+import { createHash, randomBytes } from "node:crypto";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import { tryCatch } from "../utils/TryCatch.js";
 import ErrorHandler from "../utils/errorHandler.js";
 import { sql } from "../utils/db.js";
-import bcrypt from "bcryptjs";
-import getBuffer from "../utils/buffer.js"
-import jwt from "jsonwebtoken";
-import express from "express";
-import multer from "multer";
 import { publishToTopic } from "../producer.js";
 import { forgotPasswordTemplate } from "../template.js";
-import { redisClient } from "../index.js";
 
-export const registerUser = tryCatch( async(req, res , next) =>{
-
-    const {email , name , password , phoneNumber , role , bio} = req.body;
-
-    if(!name || !email ){
-
-        throw new ErrorHandler(400, "Please Fill Details");
-    }
-    const existingusers = await sql `SELECT user_id from users where email = ${email}`;
-
-    if(existingusers.length > 0){
-        throw new ErrorHandler(400, "User with this email already exists");
-    }
-
-    const hashPassword = await bcrypt.hash(password, 10);
-
-    let registerUser;
-
-
-    if(role == "recruiter"){
-
-        const [user] = await sql `INSERT INTO users (name , email , password , phone_number, role )
-        Values (${name} , ${email}, ${hashPassword}, ${phoneNumber} , ${role}) RETURINING
-        user_id , name , email , role , phone_number , role , created_at`;
-
-        registerUser = user;
-    }
-    else if(role == "jobseeker") {
-
-    const file = req.file;
-    //console.log(file)
-
-    if (!file) {
-      throw new ErrorHandler(400, "Resume file is required for jobseekers");
-    }
-        const filebuffer = getBuffer(file);
-
-        if(!filebuffer){
-            throw new ErrorHandler(500, "Failed to generate buffer")
-        }
-        
-     const { data } = await axios.post(
-      `${process.env.UPLOAD_SERVICE}/api/utils/upload`,
-      { buffer: filebuffer.content }
-    );
-        const [user] = await sql `INSERT INTO users (name , email , password , phone_number, role, bio, resume, resume_public_id )
-        Values (${name} , ${email}, ${hashPassword}, ${phoneNumber} , ${role},${bio} , ${data.url}, ${data.public_id}) RETURNING
-        user_id, name, email, phone_number, role, bio, resume, created_at`;
-        registerUser = user; 
-
-        
-    }
-     const token = jwt.sign(
-        { id: registerUser?.user_id },
-        process.env.JWT_SEC as string,
-        {
-          expiresIn: "15d",
-        }
-      );
-    
-      res.json({
-        message: "user Registered",
-        registerUser,
-        token,
-      });
-});
-
-export const loginUser = tryCatch(async (req, res, next) => {
-  const { email, password } = req.body;
-
-  if (!email || !password) {
-    throw new ErrorHandler(400, "Please fill all details");
+function emailAddress(value: unknown) {
+  const email = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (Array.from(email).length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new ErrorHandler(400, "Invalid email");
   }
+  return email;
+}
 
-  const user = await sql`
-  SELECT u.user_id, u.name, u.email, u.password, u.phone_number, u.role, u.bio, u.resume, u.profile_pic, u.subscription, ARRAY_AGG(s.name) FILTER (WHERE s.name IS NOT NULL) as skills FROM users u LEFT JOIN user_skills us ON u.user_id = us.user_id
-  LEFT JOIN skills s ON us.skill_id = s.skill_id
-  WHERE u.email = ${email} GROUP BY u.user_id;
+function accountRole(role: unknown) {
+  if (role === "job-seeker" || role === "jobseeker") return "jobseeker";
+  if (role === "hiring-manager" || role === "recruiter") return "recruiter";
+  throw new ErrorHandler(400, "Invalid account role");
+}
+
+function newPassword(value: unknown) {
+  if (typeof value !== "string" || !value.trim() || Buffer.byteLength(value) > 72) {
+    throw new ErrorHandler(400, "Password is required and must fit within 72 bytes");
+  }
+  return bcrypt.hash(value, 10);
+}
+
+function session(id: number) {
+  return jwt.sign({ id }, process.env.JWT_SEC!, { expiresIn: "15d" });
+}
+
+export const registerUser = tryCatch(async (req, res) => {
+  const body = req.body ?? {};
+  const name = normalizeName(body.name);
+  if (!name) throw new ErrorHandler(400, "Enter a name of up to 250 characters");
+  const email = emailAddress(body.email);
+  const role = accountRole(body.role);
+  const phone = normalizePhone(body.phoneNumber ?? body.tel ?? body.phone_number);
+  if (!phone) throw new ErrorHandler(400, "Enter a 10-digit mobile number");
+
+  const password = await newPassword(body.password);
+  const [user] = await sql`
+    INSERT INTO users (name, email, password, phone_number, role)
+    VALUES (${name}, ${email}, ${password}, ${phone}, ${role})
+    ON CONFLICT DO NOTHING
+    RETURNING user_id, name, email, phone_number, role, googleloginyn, has_signed_in_with_google, bio, resume, profile_pic, subscription, created_at
   `;
-
-  if (user.length === 0) {
-    throw new ErrorHandler(400, "Invalid credentials");
-  }
-
-  const userObject = user[0];
-
-  const matchPassword = await bcrypt.compare(password, userObject.password);
-
-  if (!matchPassword) {
-    throw new ErrorHandler(400, "Invalid credentials");
-  }
-
-  userObject.skills = userObject.skills || [];
-
-  delete userObject.password;
-
-  const token = jwt.sign(
-    { id: userObject?.user_id },
-    process.env.JWT_SEC as string,
-    {
-      expiresIn: "15d",
-    }
-  );
-
-  res.json({
-    message: "user Loggedin",
-    userObject,
-    token,
-  });
+  if (!user) throw new ErrorHandler(409, "Email already registered");
+  user.skills = [];
+  res.status(201).json({ message: "Account created", registerUser: user, token: session(user.user_id) });
 });
 
+export const loginUser = tryCatch(async (req, res) => {
+  const { password, role } = req.body ?? {};
+  const email = emailAddress(req.body?.email);
+  const expectedRole = role === undefined ? undefined : accountRole(role);
+  if (typeof password !== "string" || !password) throw new ErrorHandler(400, "Password required");
 
-export const forgotPassword = tryCatch(async (req, res, next) => {
-  const { email } = req.body;
-
-  if (!email) {
-    throw new ErrorHandler(400, "email is required");
+  const [user] = await sql`
+    SELECT u.user_id, u.name, u.email, u.password, u.phone_number, u.role, u.googleloginyn, u.has_signed_in_with_google,
+           u.bio, u.resume, u.profile_pic, u.subscription,
+           ARRAY(SELECT s.name FROM user_skills us JOIN skills s USING (skill_id)
+                 WHERE us.user_id = u.user_id ORDER BY s.name) AS skills
+    FROM users u WHERE lower(btrim(u.email)) = ${email}
+  `;
+  if (!user || !(await bcrypt.compare(password, user.password)) ||
+      (expectedRole && expectedRole !== user.role)) {
+    throw new ErrorHandler(401, "Invalid credentials");
   }
-
-  const users =
-    await sql`SELECT user_id, email FROM users WHERE email = ${email}`;
-
-  if (users.length === 0) {
-    return res.json({
-      message: "If that email exists, we have sent a reset link",
-    });
-  }
-  const user = users[0];
-
-  const resetToken = jwt.sign(
-    {
-      email: user.email,
-      type: "reset",
-    },
-    process.env.JWT_SEC as string,
-    { expiresIn: "15m" }
-  );
-
-  const resetLink = `${process.env.FRONTEND_URL}/reset/${resetToken}`;
-
-    await redisClient.set(`forgot:${email}`, resetToken, {
-      EX: 900,
-    });
-
-  const message = {
-    to: email,
-    subject: "RESET Your Password - hireheaven",
-    html: forgotPasswordTemplate(resetLink),
-  };
-
-  publishToTopic("send-mail", message).catch((error) => {
-    console.error("failed to send message", error);
-  });
-
-  res.json({
-    message: "If that email exists, we have sent a reset link",
-  });
+  delete user.password;
+  Object.assign(user, googleHistory(user));
+  res.json({ message: "Logged in", userObject: user, token: session(user.user_id) });
 });
 
-export const resetPassword = tryCatch(async (req, res, next) => {
-  const { token } = req.params;
-  const { password } = req.body;
+function digest(token: string) {
+  return createHash("sha256").update(token).digest("hex");
+}
 
-  let decoded: any;
-
-  try {
-    decoded = jwt.verify(token as string, process.env.JWT_SEC as string);
-  } catch (error) {
-    throw new ErrorHandler(400, "Expired token");
+export const forgotPassword = tryCatch(async (req, res) => {
+  const email = emailAddress(req.body?.email);
+  const token = randomBytes(32).toString("hex");
+  const [reset] = await sql`
+    INSERT INTO password_resets (user_id, token_hash, expires_at)
+    SELECT user_id, ${digest(token)}, now() + interval '15 minutes'
+    FROM users WHERE lower(btrim(email)) = ${email}
+    ON CONFLICT (user_id) DO UPDATE SET
+      token_hash = EXCLUDED.token_hash, expires_at = EXCLUDED.expires_at
+    RETURNING user_id
+  `;
+  if (reset) {
+    const link = `${process.env.FRONTEND_URL}/reset/${token}`;
+    void publishToTopic("send-mail", {
+      to: email, subject: "Reset your HireHeaven password", html: forgotPasswordTemplate(link),
+    }).catch(() => console.error("Password reset email could not be queued"));
   }
+  res.json({ message: "If that email exists, we have sent a reset link" });
+});
 
-  if (decoded.type !== "reset") {
-    throw new ErrorHandler(400, "Invalid token type");
-  }
-
-  const email = decoded.email;
-
-  const stroredToken = await redisClient.get(`forgot:${email}`);
-
-  if (!stroredToken || stroredToken !== token) {
-    throw new ErrorHandler(400, "token has been expired");
-  }
-
-  const users = await sql`SELECT user_id FROM users WHERE email = ${email}`;
-
-  if (users.length === 0) {
-    throw new ErrorHandler(404, "User not found");
-  }
-
-  const user = users[0];
-
-  const hashPassword = await bcrypt.hash(password, 10);
-
-  await sql`UPDATE users SET password = ${hashPassword} WHERE user_id = ${user.user_id}`;
-
-  await redisClient.del(`forgot:${email}`);
-
+export const resetPassword = tryCatch(async (req, res) => {
+  const token = String(req.params.token);
+  const invalid = new ErrorHandler(400, "Invalid or expired reset link");
+  if (!/^[a-f0-9]{64}$/.test(token)) throw invalid;
+  const password = await newPassword(req.body?.password);
+  const [updated] = await sql`
+    WITH consumed AS (
+      DELETE FROM password_resets WHERE token_hash = ${digest(token)} AND expires_at > now()
+      RETURNING user_id
+    )
+    UPDATE users SET password = ${password} FROM consumed
+    WHERE users.user_id = consumed.user_id RETURNING users.user_id
+  `;
+  if (!updated) throw invalid;
   res.json({ message: "Password changed successfully" });
 });

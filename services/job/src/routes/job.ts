@@ -10,11 +10,21 @@ import {
   getAllCompany,
   getCompanyDetails,
   getSingleJob,
-//   updateApplication,
+  updateApplication,
   updateJob,
 } from "../controllers/jobs.js";
 
 const router = express.Router();
+
+for (const key of ["companyId", "id", "jobId"]) {
+  router.param(key, (_req, res, next, value) => {
+    if (!/^[1-9]\d*$/.test(value) || Number(value) > 2147483647) {
+      res.status(400).json({ message: "Invalid identifier" });
+      return;
+    }
+    next();
+  });
+}
 
 router.post("/company/new", isAuth, uploadFile, createCompany);
 router.delete("/company/:companyId", isAuth, deleteCompany);
@@ -25,6 +35,6 @@ router.get("/company/:id", getCompanyDetails);
 router.get("/all", getAllActiveJobs);
 router.get("/:jobId", getSingleJob);
 router.get("/application/:jobId", isAuth, getAllApplicationForJob);
-// router.put("/application/update/:id", isAuth, updateApplication);
+router.put("/application/update/:id", isAuth, updateApplication);
 
 export default router;

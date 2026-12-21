@@ -1,69 +1,18 @@
-import { Kafka, Producer, Admin } from "kafkajs";
-import dotenv from "dotenv";
-dotenv.config();
+import "dotenv/config";
+import { Kafka } from "kafkajs";
 
-let producer: Producer;
-let admin: Admin;
+const producer = new Kafka({
+  clientId: "auth-service",
+  brokers: (process.env.KAFKA_BROKERS || "localhost:9092").split(","),
+}).producer();
 
-export const connectKafka = async () => {
-  try {
-    const kafka = new Kafka({
-      clientId: "auth-service",
-      brokers: ["kafka:9092" , "localhost:9092"],
-    });
+let connection: Promise<void> | undefined;
 
-    admin = kafka.admin();
-    await admin.connect();
-
-    const topics = await admin.listTopics();
-
-    if (!topics.includes("send-mail")) {
-      await admin.createTopics({
-        topics: [
-          {
-            topic: "send-mail",
-            numPartitions: 1,
-            replicationFactor: 1,
-          },
-        ],
-      });
-      console.log("✅ Topic 'send-mail' created");
-    }
-
-    await admin.disconnect();
-
-    producer = kafka.producer();
-
-    await producer.connect();
-
-    console.log("✅ connected to kafka producer");
-  } catch (error) {
-    console.log("Failed to connect to kafka", error);
-  }
-};
-
-export const publishToTopic = async (topic: string, message: any) => {
-  if (!producer) {
-    console.log("kafka producer is not initialized");
-    return;
-  }
-
-  try {
-    await producer.send({
-      topic: topic,
-      messages: [
-        {
-          value: JSON.stringify(message),
-        },
-      ],
-    });
-  } catch (error) {
-    console.log("Failed to publish message to kafka", error);
-  }
-};
-
-export const disconnectKafka = async () => {
-  if (producer) {
-    producer.disconnect();
-  }
-};
+export async function publishToTopic(topic: string, message: object) {
+  connection ??= producer.connect().catch(error => {
+    connection = undefined;
+    throw error;
+  });
+  await connection;
+  await producer.send({ topic, messages: [{ value: JSON.stringify(message) }] });
+}

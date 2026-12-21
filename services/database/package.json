@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "scripts": {
+    "test": "node portal.test.mjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}
