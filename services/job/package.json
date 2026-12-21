@@ -14,7 +14,6 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@neondatabase/serverless": "^1.0.2",
     "@types/kafkajs": "^1.9.0",
     "axios": "^1.13.2",
     "cors": "^2.8.5",

@@ -56,6 +56,7 @@ export interface User {
   name: string;
   email: string;
   phone_number: string;
+  has_signed_in_with_google?: boolean;
   role: "jobseeker" | "recruiter";
   bio: string | null;
   resume: string | null;
